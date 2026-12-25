@@ -1,0 +1,41 @@
+name: Lista de fiestas
+on:
+  schedule:  # hora UTC; en Madrid, una o dos horas más: mañana, mediodía y antes de salir
+    - cron: "23 5 * * *"
+    - cron: "23 11 * * *"
+    - cron: "23 17 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write  # para guardar la lista en la rama «lista»
+
+concurrency: lista
+
+jobs:
+  lista:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      # Lo ya leído se conserva entre ejecuciones: así se molesta menos a las webs y un servicio caído no deja la lista vacía.
+      - uses: actions/cache@v6
+        with:
+          path: data
+          key: datos-${{ github.run_id }}
+          restore-keys: datos-
+      - run: python publicar.py lista.json
+      # Si el paso anterior falla no se llega aquí y la app sigue con la última lista buena.
+      - name: Publicar
+        run: |
+          mkdir salida && mv lista.json salida/ && cd salida
+          git init -q -b lista
+          git add lista.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Lista $(date -u +%FT%H:%MZ)"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" lista
+        env:
+          TOKEN: ${{ github.token }}

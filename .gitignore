@@ -1,0 +1,10 @@
+# El repositorio es público: solo sube lo que hace falta para generar la lista. Todo lo demás se queda en casa.
+/*
+!/.gitignore
+!/.github/
+!/app.py
+!/agenda.py
+!/sources.py
+!/publicar.py
+!/clubs.json
+!/requirements.txt
