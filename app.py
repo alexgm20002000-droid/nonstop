@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -65,6 +66,27 @@ def init_db():
                 c.execute(f"DELETE FROM {table}")
             c.execute(f"PRAGMA user_version={DATA_VERSION}")
             c.commit()
+        apply_clubs(c)
+
+
+def apply_clubs(c):
+    """Si clubs.json ha cambiado, sus cambios entran en lo ya guardado: ni se vacía nada ni se espera a la próxima lectura del mapa."""
+    version = zlib.crc32(json.dumps(CLUBS).encode())
+    if c.execute("SELECT 1 FROM fetched WHERE key='clubs' AND at=?", (version,)).fetchone():
+        return
+    old = {r["id"]: json.loads(r["doc"]) for r in c.execute("SELECT id, doc FROM venues")}
+    if not old:  # aún no hay nada guardado: with_clubs lo hará al leer el mapa
+        return
+    venues = with_clubs([dict(v) for k, v in old.items() if not k.startswith("c-")], -90, -180, 90, 180)
+    c.execute("DELETE FROM venues")
+    save_venues(c, venues)
+    for v in venues:
+        was = old.get(v["id"])
+        if was and (was["lat"], was["lon"]) != (v["lat"], v["lon"]):  # sus fiestas se mudan con la sala
+            c.execute("""UPDATE events SET lat=?1, lon=?2, doc=json_set(doc, '$.lat', ?1, '$.lon', ?2)
+                         WHERE lat=?3 AND lon=?4 AND json_extract(doc, '$.place')=?5""", (v["lat"], v["lon"], was["lat"], was["lon"], was["name"]))
+    c.execute("REPLACE INTO fetched VALUES('clubs',?)", (version,))
+    c.commit()
 
 
 def is_fresh(c, key, ttl):
@@ -74,6 +96,10 @@ def is_fresh(c, key, ttl):
 
 def mark(c, key):
     c.execute("REPLACE INTO fetched VALUES(?,?)", (key, time.time()))
+
+
+def save_venues(c, venues):
+    c.executemany("REPLACE INTO venues VALUES(?,?,?,?,?)", [(v["id"], v["lat"], v["lon"], v["website"], json.dumps(v)) for v in venues])
 
 
 def save_events(c, owner, events):
@@ -107,8 +133,7 @@ def ensure_venues(lat, lon, radius):
         w, e = min(t[1] for t in missing) * TILE, (max(t[1] for t in missing) + 1) * TILE
         venues = with_clubs(sources.fetch_venues(s, w, n, e), s, w, n, e)
         c.execute("DELETE FROM venues WHERE lat>=? AND lat<? AND lon>=? AND lon<?", (s, n, w, e))
-        c.executemany("REPLACE INTO venues VALUES(?,?,?,?,?)",
-                      [(v["id"], v["lat"], v["lon"], v["website"], json.dumps(v)) for v in venues])
+        save_venues(c, venues)
         for i, j in missing:
             mark(c, f"osm:{i}:{j}")
         c.commit()
@@ -185,14 +210,14 @@ def with_site(v, site):
 
 
 def with_party(v, parties, at):
-    """Una fiesta con hora publicada dice más del local que su horario semanal."""
-    for e in sorted(parties, key=lambda e: e["end"], reverse=True):
-        start, end = datetime.fromisoformat(e["start"]), datetime.fromisoformat(e["end"])
-        if start <= at < end:
-            return "open", None if e.get("end_guessed") else f"{end:%H:%M}"
-        if at < start <= at + SOON:
-            return "soon", f"{start:%H:%M}"
-    return None
+    """Una fiesta con hora publicada dice más del local que su horario semanal. Primero la que está en marcha; si no hay, la próxima."""
+    now, soon = at.isoformat(timespec="minutes"), (at + SOON).isoformat(timespec="minutes")
+    live = [e for e in parties if e["start"] <= now < e["end"]]
+    if live:
+        last = max(live, key=lambda e: e["end"])
+        return "open", None if last.get("end_guessed") else last["end"][11:]
+    starts = [e["start"] for e in parties if now < e["start"] <= soon]
+    return ("soon", min(starts)[11:]) if starts else None
 
 
 def one_per_night(events):
@@ -396,8 +421,8 @@ def nearby():
             continue
         with_site(v, json.loads(r["site"]) if r["site"] else {})
         v["status"], hour = status(v, at)
-        party = with_party(v, parties.get(v["name"], []), at) if v["cat"] != "bar" and v["status"] != "open" else None
-        if party:
+        party = with_party(v, parties.get(v["name"], []), at) if v["cat"] != "bar" else None
+        if party and (v["status"] != "open" or party[0] == "open" and party[1]):  # abierto por horario: solo manda la fiesta en marcha que dice cuándo acaba
             (v["status"], hour), v["hours_source"] = party, "fiesta"
         v["closes"], v["opens"] = (None, hour) if v["status"] == "soon" else (hour, None)
         everything.append(v)

@@ -11,7 +11,7 @@ import app
 SOL, TZ = (40.4169, -3.7035), "Europe/Madrid"
 DAYS, STEP = 8, 15  # días de horarios que se dejan calculados y cada cuántos minutos se miran
 AREA = 10_000  # metros desde Sol: la app enseña locales a 5 km de donde estés, así que se cubre algo más que el centro
-MIN_EVENTS = 60
+MIN_EVENTS, MIN_VENUES = 60, 2000  # lo normal, en diciembre de 2026, son unas 400 fiestas y 2.600 locales
 WAIT = 20 * 60
 VENUE = ("id", "name", "cat", "copas", "lat", "lon", "approx", "address", "website", "instagram", "phone", "genres", "offers",
          "price_range", "hours_source")
@@ -23,7 +23,7 @@ def refresh():
     for job in (lambda: app.ensure_venues(*SOL, AREA), lambda: app.ensure_agendas(*SOL)):
         try:
             job()
-        except Exception as ex:  # servicio caído: valen los datos guardados; si no hay, MIN_EVENTS impide publicar
+        except Exception as ex:  # servicio caído: valen los datos guardados; si no hay, too_short impide publicar
             logging.warning("no se ha podido actualizar: %s", ex)
     while time.time() < limit:
         with app.db() as c:
@@ -67,12 +67,19 @@ def build(at):
                 events=app.one_per_night(near))
 
 
+def too_short(data):
+    """Por qué no se debe publicar la lista; None si está bien."""
+    for key, least, name in (("events", MIN_EVENTS, "fiestas"), ("venues", MIN_VENUES, "locales")):
+        if len(data[key]) < least:
+            return f"Solo hay {len(data[key])} {name}: no se publica, se conserva la lista anterior"
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     refresh()
     data = build(app.local_now(TZ))
-    if len(data["events"]) < MIN_EVENTS:
-        sys.exit(f"Solo hay {len(data['events'])} fiestas: no se publica, se conserva la lista anterior")
+    if too_short(data):
+        sys.exit(too_short(data))
     path = sys.argv[1] if len(sys.argv) > 1 else "lista.json"
     with open(path, "w", encoding="utf8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
