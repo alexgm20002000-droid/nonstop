@@ -27,7 +27,7 @@ DB = os.environ.get("PARTYFINDER_DB", os.path.join(os.path.dirname(os.path.abspa
 TILE = 0.02  # grados, unos 2 km
 VENUES_TTL, SITE_TTL, AGENDA_TTL = 7 * 86400, 86400, 12 * 3600
 MAX_RADIUS, CRAWL_BATCH = 5000, 60
-DATA_VERSION = 11  # subirla al cambiar la clasificación: lo guardado se descarta y se vuelve a descargar
+DATA_VERSION = 12  # subirla al cambiar la clasificación: lo guardado se descarta y se vuelve a descargar
 
 # Clubes revisados a mano: corrigen o completan el mapa. Con id del mapa, sus datos mandan; sin él, se añaden.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clubs.json"), encoding="utf8") as f:
@@ -148,7 +148,24 @@ def with_clubs(venues, s, w, n, e):
             found[club["id"]].update(club)
         elif "lat" in club and s <= club["lat"] < n and w <= club["lon"] < e:
             found[club["id"]] = {**dict(address="", website=None, instagram=None, phone=None, hours=None, genres=[], copas=False), **club}
-    return list(found.values())
+    return join_repeated(list(found.values()))
+
+
+def join_repeated(venues):
+    """El mapa trae algún local dos veces: mismo nombre a menos de 50 m es el mismo. Manda lo revisado a mano, luego la sala sobre el bar,
+    y se completa con lo que solo tenga la otra ficha."""
+    known, names, kept = {club["id"]: club for club in CLUBS}, {}, []
+    for v in sorted(venues, key=lambda v: (v["id"] not in known, v["cat"] == "bar", not v["hours"], not v["address"], v["id"])):
+        twins = names.setdefault(" ".join(v["name"].casefold().split()), [])
+        same = next((k for k in twins if distance(k["lat"], k["lon"], v["lat"], v["lon"]) < 50), None)
+        if not same:
+            twins.append(v)
+            kept.append(v)
+            continue
+        for key in ("address", "website", "instagram", "phone", "hours", "genres"):
+            if not same[key] and key not in known.get(same["id"], {}):  # un dato vaciado a mano se queda vacío
+                same[key] = v[key]
+    return kept
 
 
 def disco_places():
@@ -207,6 +224,14 @@ def with_site(v, site):
         v["hours"], v["hours_source"] = site["hours"], "web"
     if site.get("hijacked"):
         v["website"] = None
+
+
+def named_tonight(v, at):
+    """Un local que algunas noches se llama de otra forma (Moondance es Skin en sus fiestas): «nights» en clubs.json."""
+    night = at - timedelta(hours=5)  # la madrugada es de la noche anterior
+    for other in v.get("nights", []):
+        if {agenda.OSM_DAYS[night.weekday()], f"{night:%Y-%m-%d}"} & set(other["days"]):
+            v.update({k: x for k, x in other.items() if k != "days"})
 
 
 def with_party(v, parties, at):
@@ -420,6 +445,7 @@ def nearby():
         if v["dist"] > radius:
             continue
         with_site(v, json.loads(r["site"]) if r["site"] else {})
+        named_tonight(v, at)
         v["status"], hour = status(v, at)
         party = with_party(v, parties.get(v["name"], []), at) if v["cat"] != "bar" else None
         if party and (v["status"] != "open" or party[0] == "open" and party[1]):  # abierto por horario: solo manda la fiesta en marcha que dice cuándo acaba

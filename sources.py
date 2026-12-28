@@ -6,6 +6,7 @@ import hashlib
 import html
 import ipaddress
 import json
+import logging
 import re
 import socket
 import time
@@ -197,6 +198,15 @@ def agenda_first(url):
     return not general, path.count("/"), len(path)
 
 
+OLD_POST = re.compile(r"/(20\d\d)/(0[1-9]|1[0-2])/")
+
+
+def is_old(e):
+    """Entrada de blog de hace años: «30 de diciembre» sin año parece de este, pero la dirección dice cuándo se publicó."""
+    posted = OLD_POST.search(e["url"] or "")
+    return bool(posted) and datetime.fromisoformat(e["start"]) - datetime(int(posted[1]), int(posted[2]), 1) > timedelta(days=330)
+
+
 def night_of(e):
     """Noche a la que pertenece: hasta las 5:00 cuenta como el día anterior."""
     return (datetime.fromisoformat(e["start"]) - timedelta(hours=5 * e["timed"])).date()
@@ -206,6 +216,7 @@ def merge_same(events, venue):
     """Une las fichas repetidas de un local: misma noche y mismo enlace, o misma noche y mismo título, salvo que las horas
     disten más de 2 h (dos sesiones). Manda la que trae hora y ficha propia; se queda el título más completo."""
     general = {venue["website"], venue.get("agenda")}
+    front = lambda u: u == venue["website"] or not urlparse(u).path.strip("/")
     listing = lambda u: u in general or not urlparse(u).path.strip("/") or not agenda_first(u)[0]
     words = lambda e: re.findall(r"\w+", e["title"].lower())
     start = lambda e: datetime.fromisoformat(e["start"])
@@ -214,6 +225,8 @@ def merge_same(events, venue):
         same = next((k for k in kept if night_of(k) == night_of(e)
                      and (k["url"] == e["url"] and not listing(e["url"]) or words(k) == words(e))
                      and not (k["timed"] and e["timed"] and abs(start(k) - start(e)) > timedelta(hours=2))), None)
+        if not same and front(e["url"]) and e["timed"] and any(k["timed"] and k["start"] == e["start"] and not listing(k["url"]) for k in kept):
+            continue  # anuncio general de la portada: esa sesión ya tiene su ficha
         if not same:
             kept.append(dict(e))
             continue
@@ -280,7 +293,7 @@ def crawl_site(venue, tz):
             parties[key] = {**e, "checked": f"{datetime.now():%Y-%m-%d}"}
     allday = Counter(title for (title, _), e in parties.items() if e["start"].endswith("T00:00"))
     # lo que "empieza" a las 00:00 cuatro días o más es una exposición, no una fiesta
-    out["events"] = merge_same([e for (title, _), e in parties.items() if allday[title] < 4], venue)
+    out["events"] = merge_same([e for (title, _), e in parties.items() if allday[title] < 4 and not is_old(e)], venue)
     return out
 
 
@@ -308,12 +321,13 @@ def local(iso, tz):
 
 # Anuncios que algunas webs publican como si fueran un evento.
 # Ni anuncios ni restos de la página: etiquetas HTML sueltas o títulos sin una sola letra.
-BANNER = re.compile(r".*<\w|[\W\d_]*$|reserva escrib|(celebra|organiza|reserva|alquila) (tu|tus|el|la|nuestr[ao])\b|"
+BANNER = re.compile(r".*<\w|[\W\d_]*$|reserva escrib|contacta con |todos los (lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados|domingos)\b|(celebra|organiza|reserva|alquila) (tu|tus|el|la|nuestr[ao])\b|"
                     r"(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)"
                     r"( 20\d\d)?$", re.I)
 
 
-KIDS = re.compile(r"\bdisney\b|\binfantil|en familia|para niñ[oa]s|pap[aá] noel|cuentacuentos", re.I)
+# Ni infantil ni exposiciones.
+KIDS = re.compile(r"\bexpo(sici[oó]n(es)?)?\b|\bdisney\b|\binfantil|en familia|para niñ[oa]s|pap[aá] noel|cuentacuentos", re.I)
 
 
 NEW_YEAR = re.compile(r"nochevieja|fin de año|new year|\bnye\b|campanadas", re.I)
@@ -419,9 +433,12 @@ def fetch_discomadrid(places):
 
 
 def parse_discomadrid(page, places, today):
-    events = []
+    events, missing = [], set()
     for card in BeautifulSoup(page, "html.parser").find_all("article", class_="dm-tarjeta"):
-        place = places.get(card.get("data-dm-sala", "").lower())
+        sala = card.get("data-dm-sala", "")
+        place = places.get(sala.lower())
+        if sala and not place:
+            missing.add(sala)
         date, link, info = card.select_one(".es-fecha"), card.find("a", href=True), card.select_one(".dm-datos")
         date = date and agenda.DATE.search(date.get_text(" "))
         day = date and agenda.to_date(date, today)
@@ -440,6 +457,8 @@ def parse_discomadrid(page, places, today):
         events.append({**make_event("discomadrid", title, place["cat"], start, end, place["name"], place["lat"], place["lon"],
                                     parse_price(price), price, http_url(link["href"]) or DISCO_URL.format(1), find_genres(f"{title} {info}")),
                        "age": age and age[0], "address": place.get("address")})
+    if missing:
+        logging.getLogger("partyfinder").warning("DiscoMadrid anuncia salas que no están en clubs.json: %s", ", ".join(sorted(missing)))
     return events
 
 

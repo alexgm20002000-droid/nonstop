@@ -58,6 +58,7 @@ def build(at):
         if app.distance(*SOL, v["lat"], v["lon"]) > AREA:
             continue
         app.with_site(v, json.loads(r["site"]) if r["site"] else {})
+        app.named_tonight(v, at)
         key = json.dumps([v["hours"], v["cat"], v.get("usual"), round(v["lat"], 1), round(v["lon"], 1)])
         if key not in plans:
             plans[key] = len(plans), timeline(v, at)

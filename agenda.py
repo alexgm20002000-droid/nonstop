@@ -1,5 +1,6 @@
 """Lee fiestas y horarios escritos como texto normal en las webs de los clubes."""
 import re
+from collections import Counter
 from datetime import datetime, timedelta
 from urllib.parse import urljoin, urlparse
 
@@ -180,6 +181,9 @@ def find_events(soup, venue, page, today=None):
         same = out.get((title.lower(), day))
         if not same or (timed and not same["timed"]):
             out[title.lower(), day] = event
+    # Cuatro días o más a las 00:00 es una exposición. Se cuenta por la fecha escrita: la del 31 de diciembre ya se ha pasado al día 1.
+    allday = Counter(title for (title, _), e in out.items() if e["timed"] and e["start"].endswith("T00:00"))
+    out = {k: e for k, e in out.items() if allday[k[0]] < 4}
     full = {(e["url"], e["start"][:10]) for e in out.values() if e["timed"]}
     linked = {e["start"] for e in out.values() if e["url"] != page}
     return [e for e in out.values() if (e["timed"] or (e["url"], e["start"][:10]) not in full)
