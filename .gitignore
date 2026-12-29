@@ -6,5 +6,7 @@
 !/agenda.py
 !/sources.py
 !/publicar.py
+!/transporte.py
+!/noches.json
 !/clubs.json
 !/requirements.txt

@@ -29,12 +29,19 @@ jobs:
           key: datos-${{ github.run_id }}
           restore-keys: datos-
       - run: python publicar.py lista.json
-      # Si el paso anterior falla no se llega aquí y la app sigue con la última lista buena.
+      # Búhos y metro: una vez por semana, o al cambiar noches.json. Si falla, sigue el último archivo bueno, la lista sale igual y se reintenta en la próxima.
+      - name: Horarios
+        run: |
+          if cmp -s noches.json data/noches.json && [ -n "$(find data/transporte.json -mtime -7 2>/dev/null)" ]; then echo "Al día"
+          elif timeout 300 python transporte.py data/transporte.json; then cp noches.json data/noches.json
+          else echo "::warning::No se han podido renovar los horarios"; fi
+      # Si falla la lista no se llega aquí y la app sigue con la última lista buena.
       - name: Publicar
         run: |
           mkdir salida && mv lista.json salida/ && cd salida
+          cp ../data/transporte.json . || true  # la rama se rehace entera: va en todas
           git init -q -b lista
-          git add lista.json
+          git add .
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Lista $(date -u +%FT%H:%MZ)"
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" lista
         env:
