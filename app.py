@@ -26,6 +26,7 @@ log = logging.getLogger("partyfinder")
 DB = os.environ.get("PARTYFINDER_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "party.db"))
 TILE = 0.02  # grados, unos 2 km
 VENUES_TTL, SITE_TTL, AGENDA_TTL = 7 * 86400, 86400, 12 * 3600
+DISCO_TTL = 3 * 86400  # DiscoMadrid se actualiza una o dos veces por semana y nos pidió leerla menos
 MAX_RADIUS, CRAWL_BATCH = 5000, 60
 DATA_VERSION = 12  # subirla al cambiar la clasificación: lo guardado se descarta y se vuelve a descargar
 
@@ -94,8 +95,8 @@ def is_fresh(c, key, ttl):
     return bool(row) and time.time() - row["at"] < ttl
 
 
-def mark(c, key):
-    c.execute("REPLACE INTO fetched VALUES(?,?)", (key, time.time()))
+def mark(c, key, age=0):
+    c.execute("REPLACE INTO fetched VALUES(?,?)", (key, time.time() - age))
 
 
 def save_venues(c, venues):
@@ -181,8 +182,8 @@ def refresh_discomadrid():
             c.commit()
     except Exception:
         log.exception("DiscoMadrid")
-        with db() as c:  # se conserva lo anterior y se reintenta mañana
-            mark(c, "discomadrid")
+        with db() as c:  # se conserva lo anterior y se reintenta a las 12 horas
+            mark(c, "discomadrid", DISCO_TTL - AGENDA_TTL)
             c.commit()
     finally:
         with crawl_lock:
@@ -190,11 +191,11 @@ def refresh_discomadrid():
 
 
 def schedule_discomadrid(lat, lon):
-    """La lee en segundo plano una vez al día. Devuelve 1 mientras está en curso."""
+    """La lee en segundo plano cada tres días. Devuelve 1 mientras está en curso."""
     if distance(lat, lon, 40.4169, -3.7035) > FAR or not disco_places():  # sus fiestas se enseñan hasta FAR
         return 0
     with db() as c:
-        if is_fresh(c, "discomadrid", AGENDA_TTL):
+        if is_fresh(c, "discomadrid", DISCO_TTL):
             return 0
     with crawl_lock:
         if "discomadrid" in crawling:
