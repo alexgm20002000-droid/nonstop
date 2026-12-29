@@ -33,6 +33,8 @@ DATA_VERSION = 12  # subirla al cambiar la clasificación: lo guardado se descar
 # Clubes revisados a mano: corrigen o completan el mapa. Con id del mapa, sus datos mandan; sin él, se añaden.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clubs.json"), encoding="utf8") as f:
     CLUBS = json.load(f)
+SIZES = {club["name"]: club["aforo"] for club in CLUBS if club.get("aforo")}
+USUAL_SIZE = 400  # aforo que se supone a una sala sin dato: ni por encima de las grandes ni por debajo de las pequeñas
 
 app = Flask(__name__, static_url_path="")
 pool = ThreadPoolExecutor(16)
@@ -213,6 +215,8 @@ EVENTS = """SELECT e.doc, (SELECT json_extract(v.doc, '$.address') FROM venues v
 def event_doc(row):
     e = json.loads(row["doc"])
     e["address"] = e.get("address") or row["address"]
+    if e["place"] in SIZES:
+        e["aforo"] = SIZES[e["place"]]
     return e
 
 
@@ -463,12 +467,12 @@ def nearby():
         start = datetime.fromisoformat(x["start"])
         x["night"] = max((start - timedelta(hours=5 * x["timed"])).date(), tonight).isoformat()
         x["live"] = x["timed"] and start <= at
-    # Lo que aún no ha acabado: noche a noche, por hora y, a la misma hora, lo más cercano. Sin hora publicada, al final de su noche.
+    # Lo que aún no ha acabado: noche a noche, por hora y, a la misma hora, la sala más grande y luego la más cercana. Igual en movil.js. Sin hora publicada, al final de su noche.
     events = [x for x in events if (x["end"] > at.isoformat() if x["timed"] else x["end"][:10] >= tonight.isoformat())]
     inside = [x for x in events if anywhere or x["dist"] <= radius]
     far = bool(events) and not inside
     events = sorted(inside or sorted(events, key=lambda x: x["dist"])[:FAR_MAX],
-                    key=lambda x: (x["night"], not x["timed"], max(x["start"], at.isoformat()), x["dist"]))
+                    key=lambda x: (x["night"], not x["timed"], max(x["start"], at.isoformat()), -x.get("aforo", USUAL_SIZE), x["dist"]))
     return jsonify(at=at.isoformat(), total=len(everything), venues=venues, events=events, far=far,
                    pending=pending, warnings=warnings)
 
